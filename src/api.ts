@@ -1,15 +1,85 @@
-// ทุกฟังก์ชันที่คุยกับ API อยู่ไฟล์นี้ที่เดียว component ไม่เรียก fetch เอง
-// อย่าลืม export หน้าฟังก์ชัน
-//
-// CP1
-//   - getItems(): Promise<Equipment[]>   GET /api/items
-//     ตรวจ res.ok ถ้าไม่ใช่ให้ throw new Error(`โหลดไม่สำเร็จ (${res.status})`)
-//
-// CP3 (ถ้า res.ok เป็น false ให้ throw ข้อความจาก server คือ body.message)
-//   - addRequest(name)              POST   /api/items             ส่ง { name }
-//   - borrowRequest(id, userId)     POST   /api/items/:id/borrow  ส่ง { userId }
-//   - returnRequest(id)             POST   /api/items/:id/return
-//   - removeRequest(id)             DELETE /api/items/:id
-//   ทำสำเร็จแล้ว server ตอบ 204 ไม่มีเนื้อหา (ยกเว้นเพิ่ม) จึงไม่ต้อง res.json()
+import type { Equipment } from "./types";
 
-export {};
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isEquipment(value: unknown): value is Equipment {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === "number" &&
+    typeof value.name === "string" &&
+    (value.status === "available" || value.status === "borrowed")
+  );
+}
+
+async function parseErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const data: unknown = await res.json();
+    if (isRecord(data) && typeof data.message === "string") {
+      return data.message;
+    }
+  } catch {
+    // ไม่มี JSON body
+  }
+  return `${fallback} (${res.status})`;
+}
+
+async function requestJson(
+  input: string,
+  init: RequestInit | undefined,
+  fallbackError: string,
+): Promise<unknown> {
+  const res = await fetch(input, init);
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, fallbackError));
+  }
+  if (res.status === 204) {
+    return undefined;
+  }
+  return res.json();
+}
+
+export async function getItems(): Promise<Equipment[]> {
+  const data = await requestJson("/api/items", undefined, "โหลดไม่สำเร็จ");
+  if (!Array.isArray(data) || !data.every(isEquipment)) {
+    throw new Error("รูปแบบข้อมูลจาก API ไม่ถูกต้อง");
+  }
+  return data;
+}
+
+export async function addRequest(name: string): Promise<Equipment> {
+  const data = await requestJson(
+    "/api/items",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    },
+    "เพิ่มไม่สำเร็จ",
+  );
+  if (!isEquipment(data)) {
+    throw new Error("รูปแบบข้อมูลอุปกรณ์ไม่ถูกต้อง");
+  }
+  return data;
+}
+
+export async function borrowRequest(id: number, userId: string): Promise<void> {
+  await requestJson(
+    `/api/items/${id}/borrow`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId }),
+    },
+    "ยืมไม่สำเร็จ",
+  );
+}
+
+export async function returnRequest(id: number): Promise<void> {
+  await requestJson(`/api/items/${id}/return`, { method: "POST" }, "คืนไม่สำเร็จ");
+}
+
+export async function removeRequest(id: number): Promise<void> {
+  await requestJson(`/api/items/${id}`, { method: "DELETE" }, "ลบไม่สำเร็จ");
+}
